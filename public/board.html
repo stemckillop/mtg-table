@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0c1a15">
+  <title>Board · MTG Table</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/board.css">
+</head>
+<body class="board-page">
+  <main id="board" aria-label="Battlefield"><div id="rows" aria-hidden="true"><span>Lands</span></div></main>
+  <nav id="zones" aria-label="Drop zones"></nav>
+
+  <div id="hud-left" class="hud">
+    <div class="life">
+      <button class="icon-btn" data-life="-1" aria-label="Lose 1 life">&minus;</button>
+      <div class="life-val" title="Life"><span id="life">40</span><small id="poison"></small></div>
+      <button class="icon-btn" data-life="1" aria-label="Gain 1 life">+</button>
+    </div>
+    <div class="hud-info">
+      <span id="turn">Turn 1</span>
+      <span id="lib" title="Cards in library"></span>
+      <span id="presence" class="presence"><i class="conn-dot"></i><b>Hand</b></span>
+    </div>
+  </div>
+
+  <div id="hud-right" class="hud tools">
+    <button class="icon-btn" id="btn-untap" title="Untap all (U)"></button>
+    <button class="icon-btn" id="btn-undo" title="Undo (Ctrl+Z)"></button>
+    <div class="sep"></div>
+    <button class="icon-btn" id="btn-smaller" title="Smaller cards"></button>
+    <button class="icon-btn" id="btn-bigger" title="Bigger cards"></button>
+    <div class="sep"></div>
+    <button class="icon-btn" id="btn-full" title="Full screen"></button>
+    <button class="icon-btn" id="btn-settings" title="Settings"></button>
+  </div>
+
+  <div id="setup" class="setup hidden">
+    <div class="setup-card">
+      <h2>Set up your table</h2>
+      <p class="muted">This tablet is the battlefield. Your phone becomes your hand and controller.</p>
+      <div class="setup-cols">
+        <section>
+          <h3><span class="step">1</span>Load your deck</h3>
+          <div id="setup-deck"></div>
+        </section>
+        <section class="setup-phone">
+          <h3><span class="step">2</span>Connect your phone</h3>
+          <p class="muted">Scan with your phone's camera.</p>
+          <div id="setup-qr" class="setup-qr"></div>
+          <p class="mono setup-url" id="setup-url"></p>
+          <p class="muted small">Room <b class="mono" id="setup-room"></b></p>
+          <p class="phone-status" id="setup-phone"><i class="conn-dot"></i><span>Waiting for your phone…</span></p>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <aside id="phone-nudge" class="nudge hidden" aria-label="Connect your phone">
+    <button class="icon-btn" id="nudge-close" aria-label="Dismiss"></button>
+    <div id="nudge-qr"></div>
+    <p>Scan to use your phone as your hand</p>
+  </aside>
+
+  <script type="module" src="/js/board.js"></script>
+</body>
+</html>

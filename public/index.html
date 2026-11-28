@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f14">
+  <title>MTG Table</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/css/base.css">
+  <style>
+    body { min-height: 100dvh; background: radial-gradient(90% 60% at 50% 0%, #17302a 0%, var(--bg) 70%); }
+    .wrap { max-width: 860px; margin: 0 auto; padding: 36px 18px 60px; }
+    header { display: flex; align-items: center; gap: 14px; margin-bottom: 28px; }
+    header img { width: 48px; height: 48px; }
+    header h1 { margin: 0; font-size: 28px; letter-spacing: -.01em; }
+    header p { margin: 2px 0 0; color: var(--muted); }
+    .roles { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .role { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 22px; display: flex; flex-direction: column; gap: 12px; }
+    .role .ic { width: 34px; height: 34px; color: var(--accent); }
+    .role h2 { margin: 0; font-size: 20px; }
+    .role p { margin: 0; color: var(--muted); }
+    .role .grow { flex: 1; }
+    .role .btn { min-height: 50px; font-size: 16px; }
+    .join-row { display: flex; gap: 8px; }
+    .join-row input { text-transform: uppercase; font-family: var(--mono); font-size: 18px; letter-spacing: .12em; text-align: center; }
+    .resume { font-size: 14px; }
+    ul.tips { margin: 24px 0 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
+    ul.tips li { margin: 5px 0; }
+    @media (max-width: 640px) { .roles { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="/icon.svg" alt="">
+      <div>
+        <h1>MTG Table</h1>
+        <p>Your tablet is the battlefield. Your phone is your hand and controller.</p>
+      </div>
+    </header>
+
+    <div class="roles">
+      <section class="role">
+        <span id="ic-tablet"></span>
+        <h2>On the tablet</h2>
+        <p class="grow">Start the table here. You'll load your deck on this screen, then scan a QR code with your phone.</p>
+        <a class="btn primary" id="start" href="/board.html">Start a new table</a>
+        <a class="btn resume hidden" id="resume"></a>
+      </section>
+      <section class="role">
+        <span id="ic-phone"></span>
+        <h2>On your phone</h2>
+        <p class="grow">Usually you just scan the QR code on the tablet. Or type the room code it shows:</p>
+        <form class="join-row" id="join">
+          <input type="text" id="code" maxlength="12" placeholder="ROOM" autocomplete="off" spellcheck="false" aria-label="Room code">
+          <button class="btn primary">Join</button>
+        </form>
+      </section>
+    </div>
+
+    <ul class="tips">
+      <li><b>Tablet:</b> drag cards, pinch a card to resize it, pinch the felt to resize all, double-tap to tap/untap, long-press for counters, flip and moves. Drop a card on Hand, Graveyard, Exile or Command at the top to send it there.</li>
+      <li><b>Phone:</b> play cards from your hand, draw, scry, surveil, mill, search, create tokens, mulligan, track life.</li>
+    </ul>
+  </div>
+
+  <script type="module">
+    import { icon, newRoomCode, esc } from '/js/common.js';
+
+    document.getElementById('ic-tablet').innerHTML = icon('battlefield');
+    document.getElementById('ic-phone').innerHTML = icon('hand');
+    document.getElementById('start').href = `/board.html?room=${newRoomCode()}`;
+
+    // Offer to resume this device's last table if it still has a deck on it.
+    let last = null;
+    try { last = localStorage.getItem('mtgtable.room'); } catch {}
+    if (last && /^[A-Z0-9]{3,12}$/.test(last)) {
+      let hasBackup = false;
+      try { hasBackup = !!localStorage.getItem(`mtgtable.backup.${last}`); } catch {}
+      fetch(`/api/rooms/${last}`).then((r) => r.json()).then((r) => {
+        if (!r.hasDeck && !hasBackup) return;
+        const el = document.getElementById('resume');
+        el.href = `/board.html?room=${last}`;
+        el.innerHTML = `Resume table <b class="mono">${esc(last)}</b>${r.deckName ? ` · ${esc(r.deckName)}` : ''}`;
+        el.classList.remove('hidden');
+      }).catch(() => {});
+    }
+
+    document.getElementById('join').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const code = document.getElementById('code').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (code.length >= 3) location.href = `/hand.html?room=${code}`;
+    });
+  </script>
+</body>
+</html>

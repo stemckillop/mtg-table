@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#0b0f14">
+  <title>Controller · MTG Table</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/hand.css">
+</head>
+<body class="hand-page">
+  <header class="top">
+    <div class="brand">
+      <i class="conn-dot" id="conn"></i>
+      <div class="brand-text">
+        <b id="deck-name">No deck loaded</b>
+        <small id="room-line"></small>
+      </div>
+    </div>
+    <div class="life-box" aria-label="Life total">
+      <button class="icon-btn" id="life-minus" aria-label="Lose life">&minus;</button>
+      <button class="life-val" id="life" aria-label="Set life">40</button>
+      <button class="icon-btn" id="life-plus" aria-label="Gain life">+</button>
+    </div>
+    <button class="icon-btn" id="btn-undo" aria-label="Undo" title="Undo"></button>
+    <button class="icon-btn" id="btn-more" aria-label="Menu" title="Menu"></button>
+  </header>
+
+  <nav class="tabs" id="tabs" role="tablist"></nav>
+
+  <main id="content"></main>
+
+  <footer class="actions" id="actions">
+    <button class="act" data-do="draw"><span class="act-ic"></span>Draw</button>
+    <button class="act" data-do="nextTurn"><span class="act-ic"></span>Next turn</button>
+    <button class="act" data-do="scry"><span class="act-ic"></span>Scry</button>
+    <button class="act" data-do="search"><span class="act-ic"></span>Search</button>
+    <button class="act" data-do="token"><span class="act-ic"></span>Token</button>
+  </footer>
+
+  <script type="module" src="/js/hand.js"></script>
+</body>
+</html>
