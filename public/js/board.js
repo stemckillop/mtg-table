@@ -2,10 +2,11 @@
 // long-press for options, drop on the floating zones to send cards away.
 
 import {
-  Table, getRoomCode, icon, esc, cardFaceHTML, faceFor, toast, h, modal, confirmDialog,
+  getRoomCode, icon, esc, cardFaceHTML, faceFor, toast, h, modal, confirmDialog,
   openDeckLoader, showJoinDialog, ZONE_NAMES, newRoomCode, deckFormHTML, bindDeckForm,
-  lanBase, screenURL, qrImg,
+  otherScreenURL, qrImg,
 } from './common.js';
+import { HostTable } from './net.js';
 
 // The tablet owns the table: with no room in the URL, resume the last one or start a new one.
 let room = getRoomCode();
@@ -13,10 +14,12 @@ if (!room) {
   let saved = null;
   try { saved = localStorage.getItem('mtgtable.room'); } catch {}
   room = saved && /^[A-Z0-9]{3,12}$/.test(saved) ? saved : newRoomCode();
-  history.replaceState(null, '', `/board.html?room=${room}`);
+  history.replaceState(null, '', `board.html?room=${room}`);
 }
 try { localStorage.setItem('mtgtable.room', room); } catch {}
-const table = new Table(room, 'board');
+// This tablet runs the game; the phone connects to it directly.
+const table = new HostTable(room);
+const loadDeck = (source, life) => table.loadDeck(source, life);
 
 const $ = (s) => document.querySelector(s);
 const boardEl = $('#board');
@@ -244,10 +247,10 @@ function renderHud() {
 }
 
 function renderPresence() {
-  const on = table.connected && table.presence.hand > 0;
+  const on = table.presence.hand > 0;
   const el = $('#presence');
   el.querySelector('.conn-dot').classList.toggle('on', on);
-  el.querySelector('b').textContent = !table.connected ? 'Offline' : on ? 'Phone linked' : 'No phone';
+  el.querySelector('b').textContent = on ? 'Phone linked' : !table.connected ? 'Going online…' : 'No phone';
   renderSetup();
 }
 
@@ -258,16 +261,16 @@ function renderPresence() {
 let setupBuilt = false;
 let nudgeDismissed = false;
 let handURL = null;
-lanBase().then((base) => { handURL = screenURL(base, room, 'hand'); renderSetup(); });
+otherScreenURL('hand', room).then((url) => { handURL = url; renderSetup(); });
 
 function renderSetup() {
   const s = table.state;
   const hasDeck = !!s?.deckList.length;
-  const phone = table.connected && table.presence.hand > 0;
+  const phone = table.presence.hand > 0;
   if (!setupBuilt) {
     setupBuilt = true;
     $('#setup-deck').innerHTML = deckFormHTML();
-    bindDeckForm($('#setup-deck'), room, () => {});
+    bindDeckForm($('#setup-deck'), loadDeck, () => {});
     $('#setup-room').textContent = room;
     $('#nudge-close').innerHTML = icon('close');
     $('#nudge-close').addEventListener('click', () => { nudgeDismissed = true; renderSetup(); });
@@ -283,44 +286,6 @@ function renderSetup() {
   st.querySelector('.conn-dot').classList.toggle('on', phone);
   st.querySelector('span').textContent = phone ? 'Phone connected' : 'Waiting for your phone…';
   $('#phone-nudge').classList.toggle('hidden', !hasDeck || phone || nudgeDismissed || !handURL);
-}
-
-/* ------------------------------------------------------------------ */
-/* Backup: the tablet keeps a copy of the game and puts it back if the */
-/* server lost it (restart, or a free host going to sleep).            */
-/* ------------------------------------------------------------------ */
-
-const BACKUP_KEY = `mtgtable.backup.${room}`;
-let backupTimer = null;
-let restoreChecked = false;
-
-function backupSoon() {
-  clearTimeout(backupTimer);
-  backupTimer = setTimeout(() => {
-    const s = table.state;
-    if (!s?.deckList.length) return;
-    try {
-      localStorage.setItem(BACKUP_KEY, JSON.stringify({ t: Date.now(), state: s, defs: table.defs }));
-      // Drop backups of other tables older than a week.
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const k = localStorage.key(i);
-        if (!k?.startsWith('mtgtable.backup.') || k === BACKUP_KEY) continue;
-        const t = JSON.parse(localStorage.getItem(k) || '{}').t || 0;
-        if (Date.now() - t > 7 * 864e5) localStorage.removeItem(k);
-      }
-    } catch {}
-  }, 1200);
-}
-
-function maybeRestore() {
-  if (restoreChecked || !table.state) return;
-  restoreChecked = true;
-  if (table.state.deckList.length) return;
-  let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); } catch {}
-  if (!saved?.state?.deckList?.length || !saved.defs) return;
-  table.send({ type: 'restore', state: { ...saved.state, defs: saved.defs } });
-  toast(`Restored your game (${saved.state.deckName || 'deck'}) from this tablet`, 'ok', 4000);
 }
 
 /* ------------------------------------------------------------------ */
@@ -919,7 +884,7 @@ function openSettings() {
     m.el.querySelectorAll('#tapmode button').forEach((x) => x.classList.toggle('on', x === b));
   }));
   m.el.querySelector('#s-hand').addEventListener('click', () => { m.close(); showJoinDialog(room, 'hand', 'Connect your phone'); });
-  m.el.querySelector('#s-load').addEventListener('click', () => { m.close(); openDeckLoader(room); });
+  m.el.querySelector('#s-load').addEventListener('click', () => { m.close(); openDeckLoader(loadDeck); });
   m.el.querySelector('#s-new').addEventListener('click', async () => {
     m.close();
     if (await confirmDialog('Start a new game?', 'Every card goes back, the library is shuffled and you draw 7.', 'New game')) {
@@ -958,8 +923,8 @@ window.addEventListener('resize', () => scheduleLayout('*'));
 /* ------------------------------------------------------------------ */
 
 buildZones();
-table.on('state', () => { render(); maybeRestore(); backupSoon(); });
+table.on('state', render);
 table.on('presence', renderPresence);
-table.on('connection', (on) => { if (on) restoreChecked = false; renderPresence(); });
+table.on('connection', renderPresence);
 table.on('error', (msg) => toast(msg, 'error'));
 table.on('event', (ev) => { if (ev.type === 'reveal') showReveal(ev.sids, ev.sids.length > 1 ? 'Revealed' : 'Revealed card'); });

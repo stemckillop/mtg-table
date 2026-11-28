@@ -1,13 +1,16 @@
 // Hand screen: your hand, every zone, and library tools (draw, scry, surveil, search, mill…).
 
 import {
-  Table, getRoomCode, icon, esc, cardFaceHTML, faceFor, toast, h, modal, pickNumber, confirmDialog,
+  getRoomCode, icon, esc, cardFaceHTML, faceFor, toast, h, modal, pickNumber, confirmDialog,
   pressable, ZONE_NAMES,
 } from './common.js';
+import { PeerClientTable } from './net.js';
+import { searchTokens } from './core/deck.js';
 
 const room = getRoomCode();
-if (!room) location.replace('/');
-const table = new Table(room, 'hand');
+if (!room) location.replace('./');
+// The phone talks straight to the tablet, which runs the game.
+const table = new PeerClientTable(room);
 
 const $ = (s) => document.querySelector(s);
 const TABS = ['hand', 'library', 'battlefield', 'graveyard', 'exile', 'command'];
@@ -567,7 +570,7 @@ function openTokens() {
     if (!q) return;
     box.innerHTML = '<div class="empty-zone">Searching Scryfall…</div>';
     try {
-      const { tokens } = await (await fetch(`/api/tokens?q=${encodeURIComponent(q)}`)).json();
+      const tokens = await searchTokens(q); // straight from Scryfall
       box.innerHTML = '';
       if (!tokens?.length) { box.innerHTML = '<div class="empty-zone">No tokens found.</div>'; return; }
       for (const t of tokens) results.set(t.sid, t);
@@ -627,7 +630,7 @@ function openMore() {
       <div class="menu-row"><span>Card size</span>
         <div class="seg">${['s', 'm', 'l'].map((v) => `<button data-size="${v}" class="${prefs.size === v ? 'on' : ''}">${v.toUpperCase()}</button>`).join('')}</div>
       </div>
-      <p class="hint">Room <b class="mono">${esc(room)}</b> · <a href="/">Switch room</a></p>
+      <p class="hint">Room <b class="mono">${esc(room)}</b> · <a href="./">Switch room</a></p>
     </div>`, { className: 'compact' });
   m.el.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', async () => {
     m.close();

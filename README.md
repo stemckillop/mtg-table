@@ -1,50 +1,51 @@
-# MTG Table
+# MTG Table — peer-to-peer edition (`p2p-direct` branch)
 
-A two-screen Magic: The Gathering tabletop. Your **tablet is the battlefield** and loads the deck. Your **phone is your hand and controller**.
+A two-screen Magic: The Gathering tabletop where **the tablet runs the game** and **the phone connects to it directly**. There is no game server: this branch is a plain static website you can host anywhere for free. Card images and rules text still load from [Scryfall](https://scryfall.com) over the internet.
 
-- **Tablet (board):** load your deck here, then scan the QR code with your phone. On the battlefield: drag cards, pinch a card to resize it, pinch the felt to resize every card, **double-tap (or double-click) to tap/untap**, long-press for counters, flip/transform, face-down, token copies and moves. Four floating drop zones across the top — **Hand, Graveyard, Exile, Command** — send a card there when you drop it on them. Tap Graveyard / Exile / Command to open them and drag cards back onto the table.
-- **Phone (controller):** your hand plus every zone, and the library tools — draw, draw X, next turn (untap + draw), scry, surveil, look at top X, reveal, mill, exile top X, search (tutor) with filters, shuffle, tokens (your deck's tokens, any Scryfall token, or custom), mulligan, new game, life and poison, undo and a game log.
+> The `main` branch is the original version with a Node.js server holding the game.
 
-## Run it on your computer
+## How the devices connect
 
-Needs Node.js 18 or newer.
+Browsers can't link to each other over Bluetooth. Web Bluetooth only lets a page connect *to* a Bluetooth device (a heart-rate strap, a smart bulb), never act as one, and Safari on iPad/iPhone doesn't support it at all. So this edition uses **WebRTC**, the same browser technology video calls use, to open a direct peer-to-peer data channel between the tablet and the phone:
+
+1. The tablet registers its room (for example `K7M2Q`) with the free public [PeerJS](https://peerjs.com) broker.
+2. The phone scans the tablet's QR code and asks the broker to introduce it to that room.
+3. From then on, every move travels directly between the two devices. The broker only did the introduction.
+
+Works on the same Wi-Fi and usually across different networks too (e.g. phone on mobile data), since PeerJS includes free relay servers for networks that block direct links.
+
+## Screens
+
+- **Tablet (board):** load your deck here, then scan the QR code with your phone. Drag cards, pinch a card to resize it, pinch the felt to resize every card, **double-tap (or double-click) to tap/untap**, long-press for counters, flip/transform, face-down, token copies and moves. Drop cards on **Hand, Graveyard, Exile, Command** at the top. Tap Graveyard / Exile / Command to drag cards back out.
+- **Phone (controller):** your hand and every zone, plus draw, next turn, scry, surveil, look at top X, reveal, mill, exile top X, search, shuffle, tokens, mulligan, new game, life and poison, undo and a game log.
+
+The game is saved in the tablet's browser storage, so reloading the tablet (or closing and reopening it) keeps your game. The phone reconnects on its own.
+
+## Run it locally
 
 ```bash
 cd mtg-table
-npm install
 npm start
 ```
 
-The terminal prints a network address such as `http://192.168.0.224:3000`. Open it **on the tablet**, tap **Start a new table**, paste your deck, then scan the QR code with your phone. All devices must be on the same Wi-Fi. The first time, Windows may ask whether Node.js can accept connections: allow it on **private** networks.
+No `npm install` needed: the two browser libraries are already in `public/vendor/`. Open the printed network address (e.g. `http://192.168.0.224:3000`) on the tablet and tap **Start a new table**.
 
-Set `PORT=4000` (or similar) to use a different port.
+## Host it for free
 
-## Host it for free (to test without your PC)
+Upload the **`public/` folder** to any static host — nothing else is needed:
 
-The app is a small Node.js server that uses WebSockets, so it needs a host that runs Node — static hosts like GitHub Pages, Netlify or Vercel won't work.
+- **GitHub Pages:** push this repo to GitHub. The included workflow (`.github/workflows/pages.yml`) publishes `public/` whenever `p2p-direct` is pushed. In the repo's *Settings → Pages*, set *Source* to **GitHub Actions**. Pages normally only deploys from the default branch, so either make `p2p-direct` the default branch or allow it under *Settings → Environments → github-pages*.
+- **Cloudflare Pages** or **Netlify:** create a site from the repo with no build command and `public` as the output folder.
 
-**Render (free web service)** — the closest fit:
-1. Put the `mtg-table` folder in its own GitHub repository.
-2. On render.com: New → Web Service → pick the repo. Build command `npm install`, start command `npm start`, instance type **Free**.
-3. Open the `https://…onrender.com` address on the tablet.
-
-Free Render services go to sleep after 15 minutes with no traffic and take about a minute to wake up. The server's disk is wiped when that happens, but **the tablet keeps a copy of the game and puts it back automatically** when it reconnects.
-
-**Cloudflare quick tunnel** — instant, no account: run the app on your PC, install `cloudflared`, then run `cloudflared tunnel --url http://localhost:3000`. It prints a temporary `https://…trycloudflare.com` address that works from any network until you stop it.
-
-Moxfield links will likely be refused from a hosted server too — paste the exported list instead (see below).
+Static hosts don't sleep, so there's no cold start.
 
 ## Loading a deck
 
-The most reliable way: on your Moxfield deck page choose **More → Export → Copy plain text** (or *Copy for MTGA*) and paste it on the tablet. Put commanders under a `Commander` heading, or after a blank line at the end of the list.
+On your Moxfield deck page choose **More → Export → Copy plain text** (or *Copy for MTGA*) and paste it on the tablet. Put commanders under a `Commander` heading, or after a blank line at the end. Moxfield doesn't let web pages read deck links directly, so links won't work in this edition.
 
-Pasting a public Moxfield link also works when Moxfield accepts the request, but Moxfield sometimes refuses requests from servers (HTTP 403). When that happens, the app says so and you can paste the list instead.
+## Notes and limits
 
-Card images and rules text come from [Scryfall](https://scryfall.com). An internet connection is needed.
-
-## Notes
-
-- Each room code is its own table. Several people can play at once on the same server, each in their own room.
-- Game state is saved on the server in `data/rooms/` and on the tablet (browser storage). Undo history is kept in server memory only.
-- Life, poison and card size are counters: undo leaves them as they are.
-- Desktop shortcuts on the board: right-click a card for its menu, mouse wheel to resize, `U` to untap all, `Ctrl+Z` to undo, `+`/`-` to change card size.
+- The PeerJS broker is a free community service with no uptime guarantee. If it's down, the tablet still works but the phone can't connect until it's back.
+- Anyone who knows your room code can connect as a controller. Room codes are random, but don't share them.
+- Undo history lives in the tablet's memory, so a reload clears it (the game itself is kept).
+- Updating the vendored libraries: `npm install` then `npm run vendor`.

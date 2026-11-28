@@ -1,6 +1,12 @@
 // Authoritative game state and the actions both screens can send.
 
-import { randomUUID } from 'node:crypto';
+// Runs in the browser (tablet) and in Node.
+const randomUUID = () => {
+  const c = globalThis.crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  // crypto.randomUUID needs https; plain-http LAN addresses fall back to getRandomValues.
+  return [...c.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
+};
 
 export const ZONES = ['library', 'hand', 'battlefield', 'graveyard', 'exile', 'command'];
 export const ZONE_LABEL = {

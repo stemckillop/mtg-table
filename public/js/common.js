@@ -51,80 +51,6 @@ export function newRoomCode() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Connection                                                          */
-/* ------------------------------------------------------------------ */
-
-export class Table {
-  constructor(room, role) {
-    this.room = room;
-    this.role = role;
-    this.state = null;
-    this.defs = {};
-    this.presence = { board: 0, hand: 0 };
-    this.canUndo = false;
-    this.handlers = {};
-    this.connected = false;
-    this.retry = 0;
-    this.connect();
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && !this.connected) this.connect();
-    });
-  }
-
-  on(ev, fn) { (this.handlers[ev] ||= []).push(fn); return this; }
-  emit(ev, ...args) { for (const fn of this.handlers[ev] || []) fn(...args); }
-
-  connect() {
-    clearTimeout(this.retryTimer);
-    if (this.ws && this.ws.readyState <= 1) return;
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}/ws?room=${this.room}&role=${this.role}`);
-    this.ws = ws;
-    ws.onopen = () => { this.connected = true; this.retry = 0; this.emit('connection', true); };
-    ws.onclose = () => {
-      this.connected = false;
-      this.emit('connection', false);
-      this.retryTimer = setTimeout(() => this.connect(), Math.min(5000, 500 * 2 ** this.retry++));
-    };
-    ws.onerror = () => ws.close();
-    ws.onmessage = (e) => {
-      const msg = JSON.parse(e.data);
-      if (msg.type === 'state') {
-        if (msg.defs) this.defs = msg.defs;
-        this.state = msg.state;
-        this.presence = msg.presence || this.presence;
-        this.canUndo = !!msg.canUndo;
-        this.emit('state', this.state);
-      } else if (msg.type === 'presence') {
-        this.presence = msg.presence;
-        this.emit('presence', this.presence);
-      } else if (msg.type === 'event') {
-        this.emit('event', msg.event);
-      } else if (msg.type === 'error') {
-        this.emit('error', msg.message);
-      }
-    };
-  }
-
-  send(action) {
-    if (!this.ws || this.ws.readyState !== 1) {
-      toast('Not connected — reconnecting…', 'warn');
-      this.connect();
-      return false;
-    }
-    this.ws.send(JSON.stringify({ type: 'action', action }));
-    return true;
-  }
-
-  card(iid) { return this.state?.cards[iid]; }
-  def(iidOrCard) {
-    const c = typeof iidOrCard === 'string' ? this.card(iidOrCard) : iidOrCard;
-    return c ? this.defs[c.sid] : null;
-  }
-  zone(name) { return this.state?.zones[name] || []; }
-}
-
-/* ------------------------------------------------------------------ */
 /* Card rendering                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -253,7 +179,7 @@ export function confirmDialog(title, body, okLabel = 'OK', cancelLabel = 'Cancel
 }
 
 /** Deck loader dialog (Moxfield link or pasted list). Resolves true when a deck loaded. */
-export function openDeckLoader(room) {
+export function openDeckLoader(loadFn) {
   return new Promise((resolve) => {
     let loaded = false;
     const m = modal(
@@ -261,7 +187,7 @@ export function openDeckLoader(room) {
        ${deckFormHTML()}`,
       { onClose: () => resolve(loaded) }
     );
-    bindDeckForm(m.el, room, () => { loaded = true; m.close(); });
+    bindDeckForm(m.el, loadFn, () => { loaded = true; m.close(); });
   });
 }
 
@@ -276,11 +202,12 @@ export function deckFormHTML() {
       <button class="btn primary" type="submit">Load deck</button>
     </div>
     <p class="form-status muted"></p>
-    <p class="hint"><b>Most reliable:</b> on your Moxfield deck page choose <b>More → Export → Copy plain text</b> (or <i>Copy for MTGA</i>) and paste it here. A public deck link is tried too, but Moxfield sometimes refuses those requests. Commanders go under a <code>Commander</code> heading, or after a blank line at the end.</p>
+    <p class="hint">On your Moxfield deck page choose <b>More → Export → Copy plain text</b> (or <i>Copy for MTGA</i>) and paste it here. Commanders go under a <code>Commander</code> heading, or after a blank line at the end. Moxfield doesn't let web pages read deck links directly, so paste the list.</p>
   </form>`;
 }
 
-export function bindDeckForm(root, room, onDone) {
+/** Wire the deck form to `loadFn(source, life)`, which resolves to a load summary. */
+export function bindDeckForm(root, loadFn, onDone) {
   const form = root.querySelector('.deck-form');
   const status = form.querySelector('.form-status');
   form.addEventListener('submit', async (e) => {
@@ -290,16 +217,9 @@ export function bindDeckForm(root, room, onDone) {
     if (!source) { status.textContent = 'Paste a Moxfield link or a deck list first.'; return; }
     btn.disabled = true;
     status.className = 'form-status muted';
-    status.textContent = 'Loading cards from Moxfield / Scryfall…';
+    status.textContent = 'Loading cards from Scryfall…';
     try {
-      const code = typeof room === 'function' ? room() : room;
-      const res = await fetch(`/api/rooms/${code}/load`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source, life: form.life.value || null }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error || 'Load failed');
+      const body = await loadFn(source, form.life.value || null);
       const cmd = body.commanders.length ? ` Commander: ${body.commanders.join(' & ')}.` : '';
       toast(`Loaded ${body.deckName} — ${body.total} cards.${cmd}`, 'ok', 4000);
       if (body.warnings?.length) toast(body.warnings.slice(0, 3).join(' · '), 'warn', 6000);
@@ -313,36 +233,42 @@ export function bindDeckForm(root, room, onDone) {
   });
 }
 
-/** Full-screen URL of the other screen for this room. */
-export function screenURL(base, room, page) {
-  return `${base.replace(/\/$/, '')}/${page}.html?room=${room}`;
-}
-
-export async function lanBase() {
-  if (!/^(localhost|127\.|\[::1\])/.test(location.hostname)) return location.origin;
-  try {
-    const info = await (await fetch('/api/info')).json();
-    const real = info.urls.find((u) => !u.virtual) || info.urls[0];
-    return real ? real.url : location.origin;
-  } catch {
-    return location.origin;
+/**
+ * Address of the other screen for this room, relative to wherever the site is hosted
+ * (works under a sub-path such as GitHub Pages). When opened as localhost, swap in the
+ * computer's network address (from the dev server) so the phone can reach it.
+ */
+export async function otherScreenURL(page, room) {
+  const url = new URL(`${page}.html?room=${room}`, location.href);
+  if (/^(localhost|127\.|\[::1\])/.test(location.hostname)) {
+    try {
+      const info = await (await fetch('api/info')).json();
+      const real = info.urls.find((u) => !u.virtual) || info.urls[0];
+      if (real) url.host = new URL(real.url).host;
+    } catch {}
   }
+  return url.href;
 }
 
+/** QR code drawn in the browser (vendor/qrcode.js), no server needed. */
 export function qrImg(url, size = 180) {
-  return `<img class="qr" width="${size}" height="${size}" src="/api/qr?data=${encodeURIComponent(url)}" alt="QR code for ${esc(url)}">`;
+  if (!window.qrcode) return `<p class="mono">${esc(url)}</p>`;
+  const qr = window.qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  const svg = qr.createSvgTag({ cellSize: 4, margin: 1, scalable: true, alt: `QR code for ${url}` });
+  return `<div class="qr" style="width:${size}px;height:${size}px">${svg}</div>`;
 }
 
 /** Show a QR + link to open the other screen. */
 export async function showJoinDialog(room, page, label) {
-  const base = await lanBase();
-  const url = screenURL(base, room, page);
+  const url = await otherScreenURL(page, room);
   modal(
     `<div class="modal-head"><h3>${esc(label)}</h3><button class="icon-btn" data-close>${icon('close')}</button></div>
      <div class="join">
        ${qrImg(url, 200)}
        <div>
-         <p>Scan with the other device (same Wi-Fi), or open:</p>
+         <p>Scan with the other device, or open:</p>
          <p class="mono">${esc(url)}</p>
          <p class="muted">Room code <b class="mono">${esc(room)}</b></p>
        </div>

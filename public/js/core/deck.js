@@ -1,6 +1,9 @@
 // Deck import: Moxfield URLs or pasted deck lists, resolved to full card data via Scryfall.
 
 const UA = 'MTGTable/1.0 (personal tabletop)';
+// Browsers set their own User-Agent; only Node sends ours.
+const IN_BROWSER = typeof window !== 'undefined';
+const baseHeaders = () => (IN_BROWSER ? { Accept: 'application/json' } : { 'User-Agent': UA, Accept: 'application/json' });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -19,7 +22,7 @@ async function scryfall(url, init = {}) {
   lastScryfall = Date.now();
   const res = await fetch(url, {
     ...init,
-    headers: { 'User-Agent': UA, Accept: 'application/json', ...(init.headers || {}) },
+    headers: { ...baseHeaders(), ...(init.headers || {}) },
   });
   const body = await res.json().catch(() => null);
   if (!res.ok && res.status !== 404) {
@@ -197,14 +200,14 @@ async function fetchMoxfield(id) {
   let reason = '';
   try {
     const res = await fetch(`https://api2.moxfield.com/v3/decks/all/${id}`, {
-      headers: { 'User-Agent': UA, Accept: 'application/json' },
+      headers: baseHeaders(),
     });
     if (res.ok) return await res.json();
     reason = res.status === 404 ? 'deck not found or not public'
       : res.status === 403 ? 'Moxfield declined the request from this server'
       : `HTTP ${res.status}`;
   } catch (e) {
-    reason = e.message;
+    reason = IN_BROWSER ? 'Moxfield does not let web pages read decks directly' : e.message;
   }
   throw new MoxfieldError(
     `Couldn't load that link from Moxfield (${reason}). Paste the deck list instead: ` +

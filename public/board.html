@@ -8,10 +8,10 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#0c1a15">
   <title>Board · MTG Table</title>
-  <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="icon" href="/icon.svg">
-  <link rel="stylesheet" href="/css/base.css">
-  <link rel="stylesheet" href="/css/board.css">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/board.css">
 </head>
 <body class="board-page">
   <main id="board" aria-label="Battlefield"><div id="rows" aria-hidden="true"><span>Lands</span></div></main>
@@ -68,6 +68,8 @@
     <p>Scan to use your phone as your hand</p>
   </aside>
 
-  <script type="module" src="/js/board.js"></script>
+  <script src="vendor/qrcode.js"></script>
+  <script src="vendor/peerjs.min.js"></script>
+  <script type="module" src="js/board.js"></script>
 </body>
 </html>
