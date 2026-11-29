@@ -1,16 +1,27 @@
 // Hand screen: your hand, every zone, and library tools (draw, scry, surveil, search, mill…).
+// Runs on the phone (linked to the tablet), or inside the board's side panel in solitaire.
 
 import {
   getRoomCode, icon, esc, cardFaceHTML, faceFor, toast, h, modal, pickNumber, confirmDialog,
   pressable, ZONE_NAMES,
 } from './common.js';
-import { PeerClientTable } from './net.js';
+import { PeerClientTable, LocalTable } from './net.js';
 import { searchTokens } from './core/deck.js';
 
 const room = getRoomCode();
 if (!room) location.replace('./');
-// The phone talks straight to the tablet, which runs the game.
-const table = new PeerClientTable(room);
+
+// Solitaire: the board page loads this screen in a panel and shares its game directly.
+const localHost = (() => {
+  try {
+    if (!new URLSearchParams(location.search).has('local') || window.parent === window) return null;
+    return window.parent.mtgHost || null;
+  } catch { return null; }
+})();
+const LOCAL = !!localHost;
+if (LOCAL) document.body.classList.add('local');
+// Otherwise the phone talks straight to the tablet, which runs the game.
+const table = LOCAL ? new LocalTable(localHost) : new PeerClientTable(room);
 
 const $ = (s) => document.querySelector(s);
 const TABS = ['hand', 'library', 'battlefield', 'graveyard', 'exile', 'command'];
@@ -18,8 +29,17 @@ const TABS = ['hand', 'library', 'battlefield', 'graveyard', 'exile', 'command']
 const prefs = (() => { try { return JSON.parse(localStorage.getItem('mtgtable.hand') || '{}'); } catch { return {}; } })();
 prefs.tab = TABS.includes(prefs.tab) ? prefs.tab : 'hand';
 prefs.size ||= 'm';
+prefs.handView = prefs.handView === 'fan' ? 'fan' : 'grid';    // separate cards, or one overlapping row
+prefs.bfView = prefs.bfView === 'table' ? 'table' : 'grid';    // permanents as cards, or a map of the table
 const savePrefs = () => { try { localStorage.setItem('mtgtable.hand', JSON.stringify(prefs)); } catch {} };
 document.body.classList.add(`size-${prefs.size}`);
+
+/** How a zone tab is drawn right now. */
+function viewMode(z) {
+  if (z === 'hand') return prefs.handView;
+  if (z === 'battlefield' && !LOCAL) return prefs.bfView; // solitaire already shows the table
+  return 'grid';
+}
 
 const def = (iid) => table.def(iid) || {};
 const subs = new Set(); // open dialogs that re-render on state changes
@@ -67,7 +87,9 @@ function renderHeader() {
   const s = table.state;
   $('#deck-name').textContent = s?.deckName || 'No deck loaded';
   const board = table.presence.board > 0;
-  $('#room-line').textContent = `Room ${room} · Turn ${s?.turn || 1} · ${board ? 'Board linked' : 'Board not connected'}${s?.poison ? ` · ☠ ${s.poison}` : ''}`;
+  const link = LOCAL ? 'Solitaire' : `Room ${room}`;
+  const status = LOCAL ? '' : ` · ${table.ended ? 'Game ended' : board ? 'Board linked' : 'Board not connected'}`;
+  $('#room-line').textContent = `${link} · Turn ${s?.turn || 1}${status}${s?.poison ? ` · ☠ ${s.poison}` : ''}`;
   $('#conn').classList.toggle('on', table.connected);
   $('#life').textContent = s?.life ?? 40;
   $('#btn-undo').disabled = !table.canUndo;
@@ -120,20 +142,30 @@ function renderGrid(container, items, onTap) {
 /* ------------------------------------------------------------------ */
 
 let viewKey = null;
+let miniBoard = null; // private map of the table (Battlefield → Table)
+
+function setView(content, key, html) {
+  viewKey = key;
+  miniBoard?.destroy();
+  miniBoard = null;
+  content.classList.toggle('is-table', key.endsWith(':table'));
+  content.innerHTML = html;
+}
 
 function render() {
   renderHeader();
   renderTabs();
+  const content = $('#content');
+  if (table.ended) { renderEnded(content); return; }
   const s = table.state;
   if (!s) return;
-  const content = $('#content');
 
   if (!s.deckList.length) {
     // The tablet loads the deck; the phone just waits for it.
     const board = table.presence.board > 0;
     const key = `welcome:${board}`;
     if (viewKey !== key) {
-      viewKey = key;
+      setView(content, key, '');
       content.innerHTML = `<div class="welcome">
         <h2>${board ? 'Connected to the tablet' : 'Waiting for the tablet'}</h2>
         <p class="muted">${board
@@ -146,10 +178,16 @@ function render() {
   }
 
   const z = prefs.tab;
-  if (viewKey !== z) {
-    viewKey = z;
-    content.innerHTML = z === 'library' ? libraryHTML() : `<div class="zone-bar"></div><div class="grid"></div>`;
+  const mode = viewMode(z);
+  const key = `${z}:${mode}`;
+  if (viewKey !== key) {
+    setView(content, key, z === 'library' ? libraryHTML()
+      : mode === 'fan' ? `<div class="zone-bar"></div><div class="fan"></div><p class="fan-hint">Slide along your hand to peek · tap a card for options</p>`
+      : mode === 'table' ? `<div class="zone-bar"></div><div class="mini"></div>`
+      : `<div class="zone-bar"></div><div class="grid"></div>`);
     if (z === 'library') bindLibrary(content);
+    if (mode === 'fan') bindFan(content.querySelector('.fan'));
+    if (mode === 'table') miniBoard = new MiniBoard(content.querySelector('.mini'));
   }
   if (z === 'library') { updateLibrary(content); }
   else renderZone(content, z);
@@ -158,7 +196,23 @@ function render() {
   prevHand = new Set(s.zones.hand);
 }
 
-function zoneBarHTML(z, n) {
+function renderEnded(content) {
+  if (viewKey === 'ended') return;
+  document.querySelectorAll('.modal-wrap, .zoom-view').forEach((el) => el.remove());
+  document.body.classList.add('ended');
+  setView(content, 'ended', `<div class="welcome">
+    <h2>This game has ended</h2>
+    <p class="muted">The game was ended on the tablet and deleted from it. To play again, start a new table on the tablet and scan its QR code.</p>
+    <a class="btn primary" href="./">Back to start</a>
+  </div>`);
+}
+
+const VIEW_CHOICES = {
+  hand: [['grid', 'Separate'], ['fan', 'Overlap']],
+  battlefield: [['grid', 'Cards'], ['table', 'Table']],
+};
+
+function zoneBarHTML(z, n, mode) {
   const label = z === 'battlefield' ? `${n} permanent${n === 1 ? '' : 's'}` : `${n} card${n === 1 ? '' : 's'}`;
   const extra = {
     hand: `<button class="btn small" data-zact="revealHand">${icon('eye')} Reveal</button>`,
@@ -166,29 +220,334 @@ function zoneBarHTML(z, n) {
     graveyard: `<button class="btn small" data-zact="shuffleIn">${icon('shuffle')} Shuffle into library</button>`,
   }[z] || '';
   const allBtn = n && z !== 'battlefield' ? `<button class="btn small" data-zact="all">Move all…</button>` : '';
-  return `<h2>${label}</h2>${n ? extra : ''}${allBtn}`;
+  const choices = z === 'battlefield' && LOCAL ? null : VIEW_CHOICES[z];
+  const seg = choices
+    ? `<div class="seg view-seg" role="group" aria-label="Layout">${choices.map(([v, l]) =>
+      `<button data-view="${v}" class="${mode === v ? 'on' : ''}" aria-pressed="${mode === v}">${l}</button>`).join('')}</div>`
+    : '';
+  return `<h2>${label}</h2>${seg}${n ? extra : ''}${allBtn}`;
 }
 
 function renderZone(content, z) {
   const s = table.state;
+  const mode = viewMode(z);
   let ids = [...s.zones[z]];
   if (z === 'graveyard' || z === 'exile') ids.reverse();
   const bar = content.querySelector('.zone-bar');
-  const barHTML = zoneBarHTML(z, ids.length);
+  const barHTML = zoneBarHTML(z, ids.length, mode);
   if (bar._html !== barHTML) {
     bar.innerHTML = barHTML;
     bar._html = barHTML;
     bar.querySelectorAll('[data-zact]').forEach((b) => b.addEventListener('click', () => zoneAction(z, b.dataset.zact)));
+    bar.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
+      if (z === 'hand') prefs.handView = b.dataset.view;
+      else prefs.bfView = b.dataset.view;
+      savePrefs();
+      render();
+    }));
   }
-  const grid = content.querySelector('.grid');
+  if (mode === 'table') { miniBoard?.render(); return; }
+  const box = content.querySelector(mode === 'fan' ? '.fan' : '.grid');
   if (!ids.length) {
-    grid.innerHTML = `<div class="empty-zone">${z === 'hand' ? 'Your hand is empty.' : `Nothing in ${ZONE_NAMES[z].toLowerCase()}.`}${z === 'hand' ? `<br><button class="btn" data-empty-draw>${icon('draw')} Draw a card</button>` : ''}</div>`;
-    grid.querySelector('[data-empty-draw]')?.addEventListener('click', () => table.send({ type: 'draw', n: 1 }));
+    box.style.height = '';
+    box.innerHTML = `<div class="empty-zone">${z === 'hand' ? 'Your hand is empty.' : `Nothing in ${ZONE_NAMES[z].toLowerCase()}.`}${z === 'hand' ? `<br><button class="btn" data-empty-draw>${icon('draw')} Draw a card</button>` : ''}</div>`;
+    box.querySelector('[data-empty-draw]')?.addEventListener('click', () => table.send({ type: 'draw', n: 1 }));
     return;
   }
-  grid.querySelector('.empty-zone')?.remove();
+  box.querySelector('.empty-zone')?.remove();
   const items = ids.map((iid) => cardTile(iid, { zone: z, fresh: z === 'hand' && prevHand && !prevHand.has(iid) }));
-  renderGrid(grid, items, (iid) => openCardSheet(iid));
+  if (mode === 'fan') {
+    // A slide along the fan only peeks; a plain tap opens the card.
+    renderGrid(box, items, (iid) => { if (Date.now() - fanSlideAt > 450) openCardSheet(iid); });
+    layoutFan(box);
+  } else {
+    renderGrid(box, items, (iid) => openCardSheet(iid));
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Hand as one overlapping row                                          */
+/* ------------------------------------------------------------------ */
+
+let fanSlideAt = 0;
+
+/** Overlap the hand so it fits the screen width, with a gentle fan. */
+function layoutFan(fan) {
+  const cards = [...fan.querySelectorAll(':scope > .hcard')];
+  const n = cards.length;
+  if (!n) { fan.style.height = ''; return; }
+  const C = fan.clientWidth;
+  let w = Math.min({ s: 130, m: 165, l: 210 }[prefs.size] || 165, C * 0.62);
+  let step = n > 1 ? Math.min((C - w) / (n - 1), w * 0.7) : 0;
+  const MIN_STEP = 26; // always show a sliver of every card
+  if (n > 1 && step < MIN_STEP) {
+    w = Math.max(84, C - MIN_STEP * (n - 1));
+    step = Math.max(12, (C - w) / (n - 1));
+  }
+  const left0 = Math.max(0, (C - (w + step * (n - 1))) / 2);
+  const mid = (n - 1) / 2;
+  const tilt = Math.min(3, 20 / n);
+  const dyOf = (d) => Math.min(w * 0.22, d * d * tilt * 0.9);
+  cards.forEach((el, i) => {
+    const d = i - mid;
+    el.style.width = `${w}px`;
+    el.style.left = `${left0 + i * step}px`;
+    el.style.zIndex = String(i + 1);
+    el.style.setProperty('--rot', `${(d * tilt).toFixed(2)}deg`);
+    el.style.setProperty('--dy', `${dyOf(d).toFixed(1)}px`);
+  });
+  fan._layout = { left0, step, n };
+  // Room for the lifted card above, and the lowest (outermost) card below.
+  fan.style.height = `${w * 1.396 + 30 + dyOf(mid) + 18}px`;
+}
+
+/**
+ * Slide a finger (or the mouse) along the fan to lift each card in turn, like fanning a real
+ * hand; tap to open the lifted card. Cards are picked by their visible strip, not by what's on
+ * top, so a lifted card doesn't block its neighbours.
+ */
+function bindFan(fan) {
+  let drag = null;
+  const cards = () => fan.querySelectorAll(':scope > .hcard');
+  const slotAt = (x) => {
+    const L = fan._layout;
+    if (!L) return null;
+    const rx = x - fan.getBoundingClientRect().left - L.left0;
+    const i = Math.max(0, Math.min(L.n - 1, L.step ? Math.floor(rx / L.step) : 0));
+    return cards()[i] || null;
+  };
+  const peek = (el) => {
+    for (const c of fan.querySelectorAll('.hcard.peek')) if (c !== el) c.classList.remove('peek');
+    el?.classList.add('peek');
+  };
+  fan.addEventListener('pointerdown', (e) => {
+    // Tapping the card that's already lifted means that card, wherever on it you touch.
+    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.fan > .hcard');
+    const target = hit?.classList.contains('peek') ? hit : slotAt(e.clientX);
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, target };
+    peek(target);
+  });
+  fan.addEventListener('pointermove', (e) => {
+    if (drag && e.pointerId === drag.id) {
+      if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 8) drag.moved = true;
+      if (drag.moved) { drag.target = slotAt(e.clientX); peek(drag.target); }
+    } else if (!drag && e.pointerType === 'mouse') {
+      peek(slotAt(e.clientX)); // hover
+    }
+  });
+  fan.addEventListener('pointerleave', (e) => { if (!drag && e.pointerType === 'mouse') peek(null); });
+  const up = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    fanSlideAt = Date.now(); // decided here, so the button's own click is ignored
+    if (e.type === 'pointercancel' || d.moved || !d.target) return; // a slide only lifts cards
+    openCardSheet(d.target.dataset.key);
+  };
+  fan.addEventListener('pointerup', up);
+  fan.addEventListener('pointercancel', up);
+}
+
+/* ------------------------------------------------------------------ */
+/* Private map of the table                                             */
+/* ------------------------------------------------------------------ */
+
+const COUNTER_TEXT = {
+  p1p1: (n) => `+${n}/+${n}`, m1m1: (n) => `−${n}/−${n}`, loyalty: (n) => `◆${n}`, defense: (n) => `⛨${n}`, counter: (n) => `●${n}`,
+};
+const countersText = (counters) => Object.entries(counters || {})
+  .filter(([, v]) => v).map(([k, v]) => (COUNTER_TEXT[k] || ((n) => `${k} ${n}`))(v)).join(' ');
+
+/**
+ * The battlefield laid out exactly as on the tablet, drawn on the phone so you can look at
+ * cards up close without anyone seeing what you're reading. Pinch / drag / tap.
+ */
+class MiniBoard {
+  constructor(root) {
+    this.root = root;
+    root.innerHTML = `
+      <div class="mini-vp" role="img" aria-label="Map of the table">
+        <div class="mini-world"><div class="mini-lands"></div></div>
+        <div class="mini-empty hidden">No permanents on the battlefield yet.</div>
+        <div class="mini-tools">
+          <button class="icon-btn" data-z="out" aria-label="Zoom out">${icon('minus')}</button>
+          <button class="icon-btn" data-z="fit" aria-label="Show the whole table">${icon('full')}</button>
+          <button class="icon-btn" data-z="in" aria-label="Zoom in">${icon('plus')}</button>
+        </div>
+      </div>
+      <p class="mini-hint">${icon('eye')}<span>Only you can see this. Pinch to zoom, drag to look around, tap a card to inspect it.</span></p>`;
+    this.vp = root.querySelector('.mini-vp');
+    this.world = root.querySelector('.mini-world');
+    this.els = new Map();
+    this.zoom = 1;
+    this.tx = 0;
+    this.ty = 0;
+    this.pointers = new Map();
+    this.gesture = null;
+    this.lastTap = 0;
+    this.#bind();
+    this.ro = new ResizeObserver(() => this.layout());
+    this.ro.observe(this.vp);
+    this.render();
+  }
+
+  destroy() { this.ro.disconnect(); }
+
+  #geom() {
+    const vw = this.vp.clientWidth;
+    const vh = this.vp.clientHeight;
+    const a = table.view?.aspect || 1.6;
+    const fitW = Math.max(1, Math.min(vw, vh * a));
+    return { vw, vh, fitW, fitH: fitW / a, W: fitW * this.zoom, H: (fitW / a) * this.zoom };
+  }
+
+  /** Zoom to `z`, keeping the point under (px, py) in the viewport still. */
+  zoomAt(z, px, py) {
+    const g = this.#geom();
+    const u = (px - this.tx) / g.W;
+    const v = (py - this.ty) / g.H;
+    this.zoom = Math.min(8, Math.max(1, z));
+    const W = g.fitW * this.zoom;
+    const H = g.fitH * this.zoom;
+    this.tx = px - u * W;
+    this.ty = py - v * H;
+    this.layout();
+  }
+
+  #bind() {
+    const vp = this.vp;
+    vp.querySelectorAll('[data-z]').forEach((b) => b.addEventListener('click', () => {
+      const { vw, vh } = this.#geom();
+      if (b.dataset.z === 'fit') { this.zoom = 1; this.layout(); }
+      else this.zoomAt(this.zoom * (b.dataset.z === 'in' ? 1.6 : 1 / 1.6), vw / 2, vh / 2);
+    }));
+    const local = (e) => { const r = vp.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+    const startGesture = () => {
+      const ps = [...this.pointers.values()];
+      if (ps.length >= 2) {
+        const [a, b] = ps;
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        const g = this.#geom();
+        this.gesture = {
+          kind: 'pinch', d0: Math.max(10, Math.hypot(a.x - b.x, a.y - b.y)), z0: this.zoom,
+          u: (mx - this.tx) / g.W, v: (my - this.ty) / g.H, moved: true,
+        };
+      } else if (ps.length === 1) {
+        const p = ps[0];
+        this.gesture = { kind: 'pan', x: p.x, y: p.y, tx: this.tx, ty: this.ty, moved: this.gesture?.moved || false };
+      } else this.gesture = null;
+    };
+    vp.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.mini-tools')) return;
+      try { vp.setPointerCapture(e.pointerId); } catch {}
+      this.pointers.set(e.pointerId, local(e));
+      if (this.pointers.size === 1) this.gesture = null;
+      startGesture();
+    });
+    vp.addEventListener('pointermove', (e) => {
+      if (!this.pointers.has(e.pointerId)) return;
+      this.pointers.set(e.pointerId, local(e));
+      const g = this.gesture;
+      if (!g) return;
+      const ps = [...this.pointers.values()];
+      if (g.kind === 'pinch' && ps.length >= 2) {
+        const [a, b] = ps;
+        const geo = this.#geom();
+        this.zoom = Math.min(8, Math.max(1, g.z0 * Math.hypot(a.x - b.x, a.y - b.y) / g.d0));
+        const W = geo.fitW * this.zoom;
+        const H = geo.fitH * this.zoom;
+        this.tx = (a.x + b.x) / 2 - g.u * W;
+        this.ty = (a.y + b.y) / 2 - g.v * H;
+        this.layout();
+      } else if (g.kind === 'pan') {
+        const p = ps[0];
+        if (!g.moved && Math.hypot(p.x - g.x, p.y - g.y) > 6) g.moved = true;
+        if (!g.moved) return;
+        this.tx = g.tx + p.x - g.x;
+        this.ty = g.ty + p.y - g.y;
+        this.layout();
+      }
+    });
+    const up = (e) => {
+      if (!this.pointers.has(e.pointerId)) return;
+      this.pointers.delete(e.pointerId);
+      const g = this.gesture;
+      if (this.pointers.size) { startGesture(); if (this.gesture) this.gesture.moved = true; return; }
+      this.gesture = null;
+      if (e.type === 'pointercancel' || !g || g.moved) return;
+      // A tap: open the card under the finger, or double-tap the felt to zoom.
+      const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest?.('.mcard');
+      if (hit && table.card(hit.dataset.iid)?.bf) { openCardSheet(hit.dataset.iid); return; }
+      const now = Date.now();
+      if (now - this.lastTap < 350) {
+        const p = local(e);
+        if (this.zoom > 1.2) { this.zoom = 1; this.layout(); } else this.zoomAt(2.6, p.x, p.y);
+        this.lastTap = 0;
+      } else this.lastTap = now;
+    };
+    vp.addEventListener('pointerup', up);
+    vp.addEventListener('pointercancel', up);
+    vp.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const p = local(e);
+      this.zoomAt(this.zoom * Math.exp(-e.deltaY * 0.0015), p.x, p.y);
+    }, { passive: false });
+  }
+
+  render() {
+    const s = table.state;
+    if (!s) return;
+    const seen = new Set();
+    for (const iid of s.zones.battlefield) {
+      const c = s.cards[iid];
+      if (!c?.bf) continue;
+      seen.add(iid);
+      let el = this.els.get(iid);
+      if (!el) {
+        el = h(`<div class="mcard" data-iid="${iid}"><div class="mface"></div><span class="mchips"></span></div>`);
+        this.world.appendChild(el);
+        this.els.set(iid, el);
+      }
+      // Your own face-down cards: you may always look at them.
+      const faceKey = `${c.sid}|${c.bf.transformed}`;
+      if (el._faceKey !== faceKey) {
+        el.querySelector('.mface').innerHTML = cardFaceHTML(table.defs[c.sid], { ...c, bf: { ...c.bf, faceDown: false } });
+        el._faceKey = faceKey;
+      }
+      el.classList.toggle('tapped', !!c.bf.tapped);
+      el.classList.toggle('facedown', !!c.bf.faceDown);
+      const chips = countersText(c.bf.counters);
+      if (el._chips !== chips) { el.querySelector('.mchips').textContent = chips; el._chips = chips; }
+    }
+    for (const [iid, el] of this.els) if (!seen.has(iid)) { el.remove(); this.els.delete(iid); }
+    this.root.querySelector('.mini-empty').classList.toggle('hidden', seen.size > 0);
+    this.layout();
+  }
+
+  layout() {
+    const s = table.state;
+    const { vw, vh, W, H } = this.#geom();
+    this.tx = W <= vw ? (vw - W) / 2 : Math.min(0, Math.max(vw - W, this.tx));
+    this.ty = H <= vh ? (vh - H) / 2 : Math.min(0, Math.max(vh - H, this.ty));
+    this.world.style.width = `${W}px`;
+    this.world.style.height = `${H}px`;
+    this.world.style.transform = `translate(${this.tx}px, ${this.ty}px)`;
+    if (!s) return;
+    const unit = Math.min(W, H * 1.6) * 0.075 * (s.cardScale || 1); // same sizing as the board
+    s.zones.battlefield.forEach((iid, i) => {
+      const el = this.els.get(iid);
+      const bf = s.cards[iid]?.bf;
+      if (!el || !bf) return;
+      const w = unit * (bf.scale || 1);
+      const hh = w * 1.396;
+      el.style.width = `${w}px`;
+      el.style.height = `${hh}px`;
+      el.style.transform = `translate(${bf.x * W - w / 2}px, ${bf.y * H - hh / 2}px)`;
+      el.style.zIndex = String(10 + i);
+      el.style.fontSize = `${Math.max(7, w * 0.12)}px`;
+    });
+  }
 }
 
 async function zoneAction(z, act) {
@@ -412,7 +771,8 @@ function openLook(mode, n) {
       ${mode === 'look' ? '<label><input type="checkbox" id="rand"> Bottom cards in random order</label>' : '<span style="flex:1"></span>'}
       ${mode !== 'look' ? `<button class="btn" data-all="${cfg.dests[1]}">All ${DEST_LABEL[cfg.dests[1]].toLowerCase()}</button>` : ''}
       <button class="btn primary" id="look-ok">Done</button>
-    </div>`, { className: 'full' });
+    </div>`, { className: 'full', onClose: () => table.activity(null) });
+  table.activity({ kind: mode, n: rows.length });
   const list = m.el.querySelector('.look-list');
 
   const draw = () => {
@@ -476,7 +836,8 @@ function openSearch() {
       <div class="chips">${TYPE_FILTERS.map((t) => `<button data-type="${t}" class="${t === 'All' ? 'on' : ''}">${t}</button>`).join('')}</div>
     </div>
     <div class="search-results"><div class="grid"></div></div>`,
-  { className: 'full', onClose: () => subs.delete(update) });
+  { className: 'full', onClose: () => { subs.delete(update); table.activity(null); } });
+  table.activity({ kind: 'search' });
 
   const grid = m.el.querySelector('.grid');
   function update() {
@@ -548,7 +909,8 @@ function openTokens() {
       <label class="field-label">P/T<input type="text" name="pt" placeholder="1/1"></label>
       <label class="field-label">Colors<input type="text" name="color" placeholder="W"></label>
       <button class="btn">Create</button>
-    </form>`, { className: 'full' });
+    </form>`, { className: 'full', onClose: () => table.activity(null) });
+  table.activity({ kind: 'token' });
 
   const create = (sid) => {
     table.send({ type: 'createToken', sid, count, tapped });
@@ -630,7 +992,7 @@ function openMore() {
       <div class="menu-row"><span>Card size</span>
         <div class="seg">${['s', 'm', 'l'].map((v) => `<button data-size="${v}" class="${prefs.size === v ? 'on' : ''}">${v.toUpperCase()}</button>`).join('')}</div>
       </div>
-      <p class="hint">Room <b class="mono">${esc(room)}</b> · <a href="./">Switch room</a></p>
+      ${LOCAL ? '' : `<p class="hint">Room <b class="mono">${esc(room)}</b> · <a href="./">Switch room</a></p>`}
     </div>`, { className: 'compact' });
   m.el.querySelectorAll('[data-m]').forEach((b) => b.addEventListener('click', async () => {
     m.close();
@@ -669,5 +1031,11 @@ function openLog() {
 table.on('state', render);
 table.on('presence', render);
 table.on('connection', renderHeader);
+table.on('view', () => miniBoard?.layout());
+table.on('ended', render);
 table.on('error', (msg) => toast(msg, 'error'));
+window.addEventListener('resize', () => {
+  const fan = $('#content .fan');
+  if (fan) layoutFan(fan);
+});
 render();

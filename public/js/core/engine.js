@@ -3,9 +3,9 @@
 
 import { emptyState, newGameFromDeck, applyAction, ActionError, customTokenDef, ZONES } from './game.js';
 import { loadDeck, fetchCardById, cardCache } from './deck.js';
+import { tableKey as storeKey, noteTable, forgetTable, pruneTables } from './store.js';
 
 const HISTORY_LIMIT = 80;
-const storeKey = (room) => `mtgtable.room.${room}`;
 
 const snapshot = (s) => {
   const { defs, ...rest } = s;
@@ -22,6 +22,7 @@ export class Engine {
     this.queue = Promise.resolve();
     this.state = this.#load() || emptyState(room);
     for (const d of Object.values(this.state.defs || {})) cardCache.set(d.sid, d);
+    pruneTables(room);
   }
 
   #load() {
@@ -35,10 +36,21 @@ export class Engine {
   }
 
   #saveSoon() {
+    if (this.ended) return;
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
+      if (this.ended) return;
       try { localStorage.setItem(storeKey(this.room), JSON.stringify(this.state)); } catch {}
+      if (this.state.deckList?.length) noteTable(this.room, this.state.deckName);
     }, 600);
+  }
+
+  /** Finish the game for good: stop saving and delete it from this device. */
+  end() {
+    this.ended = true;
+    clearTimeout(this.saveTimer);
+    this.history = [];
+    forgetTable(this.room);
   }
 
   #changed() {
@@ -54,6 +66,7 @@ export class Engine {
   }
 
   async #apply(a) {
+    if (this.ended) throw new ActionError('This game has ended.');
     const s = this.state;
     if (a.type === 'undo') {
       const prev = this.history.pop();

@@ -31,6 +31,8 @@
   </div>
 
   <div id="hud-right" class="hud tools">
+    <button class="icon-btn solo-only" id="btn-controls" title="Hand &amp; deck controls"></button>
+    <div class="sep solo-only"></div>
     <button class="icon-btn" id="btn-untap" title="Untap all (U)"></button>
     <button class="icon-btn" id="btn-undo" title="Undo (Ctrl+Z)"></button>
     <div class="sep"></div>
@@ -44,23 +46,43 @@
   <div id="setup" class="setup hidden">
     <div class="setup-card">
       <h2>Set up your table</h2>
-      <p class="muted">This tablet is the battlefield. Your phone becomes your hand and controller.</p>
+      <p class="muted phone-only">This tablet is the battlefield. Your phone becomes your hand and controller.</p>
+      <p class="muted solo-only">Solitaire: this tablet is the battlefield, your hand and your deck controls.</p>
       <div class="setup-cols">
         <section>
           <h3><span class="step">1</span>Load your deck</h3>
           <div id="setup-deck"></div>
         </section>
-        <section class="setup-phone">
+        <section class="setup-phone phone-only">
           <h3><span class="step">2</span>Connect your phone</h3>
           <p class="muted">Scan with your phone's camera.</p>
           <div id="setup-qr" class="setup-qr"></div>
           <p class="mono setup-url" id="setup-url"></p>
           <p class="muted small">Room <b class="mono" id="setup-room"></b></p>
           <p class="phone-status" id="setup-phone"><i class="conn-dot"></i><span>Waiting for your phone…</span></p>
+          <button class="btn small setup-switch" id="setup-solo">No phone? Play on this tablet only</button>
+        </section>
+        <section class="setup-phone solo-only">
+          <h3><span class="step">2</span>Solitaire</h3>
+          <p class="muted">Your hand sits along the bottom of the table: drag a card up to play it, or tap it for options. The <b>Hand &amp; deck</b> button opens draw, scry, search, tokens and the rest.</p>
+          <button class="btn small setup-switch" id="setup-phone-mode">Use my phone as the hand instead</button>
         </section>
       </div>
     </div>
   </div>
+
+  <!-- Solitaire: the hand along the bottom, and the phone's controls in a side panel -->
+  <section id="hand-dock" class="hand-dock solo-only" aria-label="Your hand">
+    <div class="dock-cards"></div>
+    <div class="dock-empty hidden">Your hand is empty</div>
+  </section>
+  <aside id="drawer" class="drawer" aria-label="Hand and deck controls" aria-hidden="true">
+    <div class="drawer-head">
+      <b>Hand &amp; deck</b>
+      <button class="icon-btn" id="drawer-close" aria-label="Close"></button>
+    </div>
+    <div class="drawer-body"></div>
+  </aside>
 
   <aside id="phone-nudge" class="nudge hidden" aria-label="Connect your phone">
     <button class="icon-btn" id="nudge-close" aria-label="Dismiss"></button>

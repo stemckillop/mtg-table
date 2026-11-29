@@ -25,6 +25,13 @@
     .join-row { display: flex; gap: 8px; }
     .join-row input { text-transform: uppercase; font-family: var(--mono); font-size: 18px; letter-spacing: .12em; text-align: center; }
     .resume { font-size: 14px; }
+    .recent { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+    .recent-label { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+    .recent-row { display: flex; gap: 6px; align-items: stretch; }
+    .recent-row .btn { flex: 1; min-width: 0; justify-content: flex-start; min-height: 46px; font-size: 14px; }
+    .recent-row .btn span { overflow: hidden; text-overflow: ellipsis; }
+    .recent-row .icon-btn { flex: none; width: 46px; height: auto; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
+    .recent-row .icon-btn:hover { color: var(--danger); }
     ul.tips { margin: 24px 0 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
     ul.tips li { margin: 5px 0; }
     @media (max-width: 640px) { .roles { grid-template-columns: 1fr; } }
@@ -46,7 +53,10 @@
         <h2>On the tablet</h2>
         <p class="grow">Start the table here. You'll load your deck on this screen, then scan a QR code with your phone.</p>
         <a class="btn primary" id="start" href="board.html">Start a new table</a>
-        <a class="btn resume hidden" id="resume"></a>
+        <div class="recent hidden" id="recent">
+          <div class="recent-label">Recent tables on this device</div>
+          <div id="recent-list" class="recent"></div>
+        </div>
       </section>
       <section class="role">
         <span id="ic-phone"></span>
@@ -66,25 +76,42 @@
   </div>
 
   <script type="module">
-    import { icon, newRoomCode, esc } from './js/common.js';
+    import { icon, newRoomCode, esc, confirmDialog } from './js/common.js';
+    import { savedTables, forgetTable } from './js/core/store.js';
 
     document.getElementById('ic-tablet').innerHTML = icon('battlefield');
     document.getElementById('ic-phone').innerHTML = icon('hand');
     document.getElementById('start').href = `board.html?room=${newRoomCode()}`;
 
-    // The tablet keeps each game in its own storage: offer to resume the last one.
-    let last = null;
-    try { last = localStorage.getItem('mtgtable.room'); } catch {}
-    if (last && /^[A-Z0-9]{3,12}$/.test(last)) {
-      let saved = null;
-      try { saved = JSON.parse(localStorage.getItem(`mtgtable.room.${last}`) || 'null'); } catch {}
-      if (saved?.deckList?.length) {
-        const el = document.getElementById('resume');
-        el.href = `board.html?room=${last}`;
-        el.innerHTML = `Resume table <b class="mono">${esc(last)}</b>${saved.deckName ? ` · ${esc(saved.deckName)}` : ''}`;
-        el.classList.remove('hidden');
-      }
+    // The tablet keeps each game in its own storage: list them so you can resume or remove one.
+    const when = (t) => {
+      if (!t) return '';
+      const mins = Math.round((Date.now() - t) / 60000);
+      if (mins < 1) return 'just now';
+      if (mins < 60) return `${mins} min ago`;
+      const hrs = Math.round(mins / 60);
+      if (hrs < 24) return `${hrs} h ago`;
+      return new Date(t).toLocaleDateString();
+    };
+    function renderRecent() {
+      const tables = savedTables().filter((t) => t.hasDeck && /^[A-Z0-9]{3,12}$/.test(t.room));
+      document.getElementById('recent').classList.toggle('hidden', !tables.length);
+      document.getElementById('recent-list').innerHTML = tables.map((t) => `
+        <div class="recent-row">
+          <a class="btn resume" href="board.html?room=${t.room}"><span>Resume <b class="mono">${esc(t.room)}</b>${t.deckName ? ` · ${esc(t.deckName)}` : ''}${t.t ? ` <span class="muted">· ${when(t.t)}</span>` : ''}</span></a>
+          <button class="icon-btn" data-forget="${t.room}" aria-label="Remove table ${esc(t.room)}" title="Remove">${icon('close')}</button>
+        </div>`).join('');
     }
+    document.getElementById('recent-list').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-forget]');
+      if (!b) return;
+      const room = b.dataset.forget;
+      if (await confirmDialog(`Remove table ${room}?`, 'Its saved game is deleted from this device. This can\'t be undone.', 'Remove')) {
+        forgetTable(room);
+        renderRecent();
+      }
+    });
+    renderRecent();
 
     document.getElementById('join').addEventListener('submit', (e) => {
       e.preventDefault();

@@ -20,21 +20,39 @@ try { localStorage.setItem('mtgtable.room', room); } catch {}
 // This tablet runs the game; the phone connects to it directly.
 const table = new HostTable(room);
 const loadDeck = (source, life) => table.loadDeck(source, life);
+// Solitaire: the hand controller loads in a side panel and uses this game directly.
+window.mtgHost = table;
 
 const $ = (s) => document.querySelector(s);
 const boardEl = $('#board');
 const zonesEl = $('#zones');
+const dockEl = $('#hand-dock');
+const dockCards = dockEl.querySelector('.dock-cards');
+const drawerEl = $('#drawer');
 
 const DROP_ZONES = ['hand', 'graveyard', 'exile', 'command'];
 const CARD_RATIO = 1.396;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const near = (a, b, eps = 0.002) => Math.abs((a ?? 0) - (b ?? 0)) < eps;
 
+/** Where the four zones sit. `a` is the top bar or the left column; `b` the right column. */
+const ZONE_LAYOUTS = {
+  top: { label: 'Top', pos: 'top', a: DROP_ZONES, b: [] },
+  left: { label: 'Left side', pos: 'left', a: DROP_ZONES, b: [] },
+  right: { label: 'Right side', pos: 'right', a: [], b: DROP_ZONES },
+  splitHand: { label: 'Split · hand left', pos: 'split', a: ['hand', 'command'], b: ['graveyard', 'exile'] },
+  splitGrave: { label: 'Split · hand right', pos: 'split', a: ['graveyard', 'exile'], b: ['hand', 'command'] },
+};
+
 const settings = (() => {
   try { return JSON.parse(localStorage.getItem('mtgtable.board') || '{}'); } catch { return {}; }
 })();
 settings.tapMode ||= 'double';
+settings.zones = ZONE_LAYOUTS[settings.zones] ? settings.zones : 'top';
+settings.mode = settings.mode === 'solo' ? 'solo' : 'phone'; // phone as the hand, or solitaire
+settings.showActivity = settings.showActivity !== false;
 const saveSettings = () => { try { localStorage.setItem('mtgtable.board', JSON.stringify(settings)); } catch {} };
+const isSolo = () => settings.mode === 'solo';
 
 /* ------------------------------------------------------------------ */
 /* Geometry                                                            */
@@ -53,21 +71,29 @@ const baseWidth = () => {
 /* Zones bar                                                           */
 /* ------------------------------------------------------------------ */
 
+const zoneTileHTML = (z) => `
+  <div class="zone" data-zone="${z}" role="button" aria-label="${ZONE_NAMES[z]}">
+    <div class="zthumb">${icon(z)}</div>
+    <div class="zinfo"><span class="zlabel">${ZONE_NAMES[z]}</span><span class="zcount">0</span></div>
+    <span class="ztax"></span>
+  </div>`;
+
 function buildZones() {
-  zonesEl.innerHTML = DROP_ZONES.map((z) => `
-    <div class="zone" data-zone="${z}" role="button" aria-label="${ZONE_NAMES[z]}">
-      <div class="zthumb">${icon(z)}</div>
-      <div class="zinfo"><span class="zlabel">${ZONE_NAMES[z]}</span><span class="zcount">0</span></div>
-      <span class="ztax"></span>
-    </div>`).join('');
+  const L = ZONE_LAYOUTS[settings.zones];
+  zonesEl.className = `pos-${L.pos}`;
+  document.body.dataset.zones = L.pos;
+  zonesEl.innerHTML = `<div class="zgroup a">${L.a.map(zoneTileHTML).join('')}</div>`
+    + `<div class="zgroup b">${L.b.map(zoneTileHTML).join('')}</div>`;
   zonesEl.querySelectorAll('.zone').forEach((el) =>
     el.addEventListener('click', () => toggleZoneView(el.dataset.zone)));
+  if (table.state) renderZones();
 }
 
 function renderZones() {
   const s = table.state;
   for (const z of DROP_ZONES) {
     const el = zonesEl.querySelector(`[data-zone=${z}]`);
+    if (!el) continue;
     const ids = s.zones[z];
     el.querySelector('.zcount').textContent = ids.length;
     const thumb = el.querySelector('.zthumb');
@@ -98,11 +124,13 @@ function pulseZone(z) {
 }
 
 function zoneAt(x, y) {
-  for (const el of zonesEl.children) {
-    const r = el.getBoundingClientRect();
-    const pad = 14;
-    if (x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad) return el.dataset.zone;
+  const pad = 14;
+  const inside = (r) => x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+  for (const el of zonesEl.querySelectorAll('.zone')) {
+    if (inside(el.getBoundingClientRect())) return el.dataset.zone;
   }
+  // Solitaire: the hand along the bottom is a drop target too.
+  if (isSolo() && inside(dockEl.getBoundingClientRect())) return 'hand';
   return null;
 }
 
@@ -234,6 +262,7 @@ function render() {
   refreshZoneView();
   refreshMenu();
   renderSetup();
+  renderDock();
 }
 
 function renderHud() {
@@ -247,10 +276,11 @@ function renderHud() {
 }
 
 function renderPresence() {
-  const on = table.presence.hand > 0;
+  const phone = table.presence.hand > 0;
   const el = $('#presence');
-  el.querySelector('.conn-dot').classList.toggle('on', on);
-  el.querySelector('b').textContent = on ? 'Phone linked' : !table.connected ? 'Going online…' : 'No phone';
+  el.querySelector('.conn-dot').classList.toggle('on', phone || isSolo());
+  el.querySelector('b').textContent = isSolo() ? (phone ? 'Solitaire · phone linked' : 'Solitaire')
+    : phone ? 'Phone linked' : !table.connected ? 'Going online…' : 'No phone';
   renderSetup();
 }
 
@@ -274,6 +304,8 @@ function renderSetup() {
     $('#setup-room').textContent = room;
     $('#nudge-close').innerHTML = icon('close');
     $('#nudge-close').addEventListener('click', () => { nudgeDismissed = true; renderSetup(); });
+    $('#setup-solo').addEventListener('click', () => setMode('solo'));
+    $('#setup-phone-mode').addEventListener('click', () => setMode('phone'));
   }
   $('#setup').classList.toggle('hidden', !s || hasDeck);
   if (handURL && $('#setup-qr').dataset.url !== handURL) {
@@ -285,7 +317,159 @@ function renderSetup() {
   const st = $('#setup-phone');
   st.querySelector('.conn-dot').classList.toggle('on', phone);
   st.querySelector('span').textContent = phone ? 'Phone connected' : 'Waiting for your phone…';
-  $('#phone-nudge').classList.toggle('hidden', !hasDeck || phone || nudgeDismissed || !handURL);
+  $('#phone-nudge').classList.toggle('hidden', !hasDeck || phone || nudgeDismissed || !handURL || isSolo());
+}
+
+/* ------------------------------------------------------------------ */
+/* Solitaire: hand along the bottom, controls in a side panel          */
+/* ------------------------------------------------------------------ */
+
+function setMode(mode) {
+  if (settings.mode === mode) return;
+  settings.mode = mode;
+  saveSettings();
+  applyMode();
+  toast(mode === 'solo'
+    ? 'Solitaire: your hand is along the bottom; Hand & deck has the rest.'
+    : 'Your phone is the hand again. Scan the QR code to connect it.', 'ok', 3500);
+}
+
+function applyMode() {
+  const solo = isSolo();
+  document.body.classList.toggle('solo', solo);
+  if (!solo) closeDrawer(true);
+  dockCards.innerHTML = '';
+  renderDock();
+  renderPresence();
+  renderActivity();
+}
+
+let firstDock = true;
+
+/** The hand, overlapping along the bottom edge. Drag a card up to play it; tap for options. */
+function renderDock() {
+  if (!isSolo() || !table.state) return;
+  const ids = table.zone('hand');
+  const existing = new Map([...dockCards.children].map((el) => [el.dataset.iid, el]));
+  let prev = null;
+  for (const iid of ids) {
+    let el = existing.get(iid);
+    if (!el) {
+      const c = table.card(iid);
+      el = h(`<div class="zcard dcard" data-iid="${iid}"><div class="cardface">${cardFaceHTML(table.defs[c.sid], null)}</div></div>`);
+      if (!firstDock) { el.classList.add('fresh'); setTimeout(() => el.classList.remove('fresh'), 1400); }
+    }
+    existing.delete(iid);
+    const want = prev ? prev.nextSibling : dockCards.firstChild;
+    if (want !== el) dockCards.insertBefore(el, want);
+    prev = el;
+  }
+  for (const el of existing.values()) el.remove();
+  firstDock = false;
+  dockEl.querySelector('.dock-empty').classList.toggle('hidden', ids.length > 0);
+  layoutDock();
+}
+
+function layoutDock() {
+  if (!isSolo()) return;
+  const cards = [...dockCards.children];
+  const n = cards.length;
+  const hl = $('#hud-left').getBoundingClientRect();
+  const hr = $('#hud-right').getBoundingClientRect();
+  const drawerOpen = drawerEl.classList.contains('open');
+  const rightEdge = drawerOpen ? drawerEl.getBoundingClientRect().left : hr.left;
+  let left = hl.right + 14;
+  let right = rightEdge - 14;
+  let bottom = 0;
+  if (right - left < 320) {
+    // Narrow screen: sit above the HUD across the full width instead.
+    left = 10;
+    right = (drawerOpen ? rightEdge : window.innerWidth) - 10;
+    bottom = window.innerHeight - Math.min(hl.top, hr.top) + 6;
+  }
+  const avail = Math.max(120, right - left);
+  const cw = clamp(baseWidth() / tableScale() * 1.35, 68, 132);
+  let step = n > 1 ? Math.min(cw * 0.8, (avail - cw) / (n - 1)) : 0;
+  step = Math.max(step, 14);
+  const x0 = Math.max(0, (avail - (cw + step * (n - 1))) / 2);
+  dockEl.style.left = `${left}px`;
+  dockEl.style.width = `${avail}px`;
+  dockEl.style.bottom = `${bottom}px`;
+  dockEl.style.height = `${Math.round(cw * CARD_RATIO * (bottom ? 1 : 0.72))}px`; // at the edge, cards peek up
+  dockEl.style.setProperty('--dock-card', `${cw}px`);
+  cards.forEach((el, i) => {
+    el.style.left = `${x0 + i * step}px`;
+    el.style.zIndex = String(i + 1);
+  });
+}
+
+function openDrawer() {
+  if (!isSolo()) return;
+  const body = drawerEl.querySelector('.drawer-body');
+  if (!body.querySelector('iframe')) {
+    body.innerHTML = `<iframe title="Hand and deck controls" src="hand.html?room=${encodeURIComponent(room)}&local=1"></iframe>`;
+  }
+  drawerEl.classList.add('open');
+  drawerEl.setAttribute('aria-hidden', 'false');
+  document.body.classList.add('drawer-open');
+  layoutDock();
+}
+
+/** Hide the panel. `unload` also closes the controller inside it (leaving solitaire). */
+function closeDrawer(unload = false) {
+  drawerEl.classList.remove('open');
+  drawerEl.setAttribute('aria-hidden', 'true');
+  document.body.classList.remove('drawer-open');
+  if (unload) drawerEl.querySelector('.drawer-body').innerHTML = '';
+  layoutDock();
+}
+
+const toggleDrawer = () => (drawerEl.classList.contains('open') ? closeDrawer() : openDrawer());
+$('#drawer-close').innerHTML = icon('close');
+$('#drawer-close').addEventListener('click', () => closeDrawer());
+dockCards.addEventListener('pointerdown', onZoneCardDown);
+
+/* ------------------------------------------------------------------ */
+/* "Searching the library…" while the phone is busy                    */
+/* ------------------------------------------------------------------ */
+
+const ACTIVITY_TEXT = {
+  search: () => ['search', 'Searching the library'],
+  scry: (n) => ['eye', `Scrying ${n}`],
+  surveil: (n) => ['graveyard', `Surveilling ${n}`],
+  look: (n) => ['eye', n === 1 ? 'Looking at the top card' : `Looking at the top ${n} cards`],
+  token: () => ['token', 'Choosing a token'],
+};
+let activityEl = null;
+let activityKey = '';
+let activityHidden = ''; // the one the player tapped away
+
+function renderActivity() {
+  const a = settings.showActivity ? table.activity : null;
+  const key = a ? JSON.stringify(a) : '';
+  if (!a) activityHidden = '';
+  if (!a || key === activityHidden) { activityEl?.classList.remove('open'); activityKey = ''; return; }
+  if (!activityEl) {
+    activityEl = h(`<div class="activity" role="status" aria-live="polite">
+      <button class="activity-card" aria-label="Hide">
+        <span class="activity-ic"></span>
+        <b></b>
+        <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <small>On the phone · tap to hide</small>
+      </button>
+    </div>`);
+    activityEl.querySelector('.activity-card').addEventListener('click', () => {
+      activityHidden = activityKey;
+      activityEl.classList.remove('open');
+    });
+    document.body.appendChild(activityEl);
+  }
+  if (key === activityKey && activityEl.classList.contains('open')) return;
+  activityKey = key;
+  const [ic, text] = (ACTIVITY_TEXT[a.kind] || ACTIVITY_TEXT.search)(a.n || 0);
+  activityEl.querySelector('.activity-ic').innerHTML = icon(ic);
+  activityEl.querySelector('b').textContent = text;
+  requestAnimationFrame(() => activityEl.classList.add('open'));
 }
 
 /* ------------------------------------------------------------------ */
@@ -327,6 +511,7 @@ function setHot(g, z) {
   if (g.hot) zonesEl.querySelector(`[data-zone=${g.hot}]`)?.classList.remove('hot');
   g.hot = z;
   if (z) zonesEl.querySelector(`[data-zone=${z}]`)?.classList.add('hot');
+  dockEl.classList.toggle('hot', z === 'hand' && g.from !== 'hand');
   g.el?.classList.toggle('over-zone', !!z);
 }
 
@@ -545,6 +730,7 @@ function toggleZoneView(zone) {
 function openZoneView(zone) {
   closeZoneView();
   if (zone === 'hand') {
+    if (isSolo()) { toggleDrawer(); return; }
     const n = table.zone('hand').length;
     toast(`${n} card${n === 1 ? '' : 's'} in hand — they're on your hand screen.`);
     return;
@@ -598,6 +784,7 @@ function onZoneCardDown(e) {
   pointers.set(e.pointerId, {
     x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY,
     pendingIncoming: true, iid: zc.dataset.iid, type: e.pointerType, key: 'in:' + zc.dataset.iid,
+    dock: !!zc.closest('.hand-dock'),
   });
 }
 
@@ -605,13 +792,15 @@ function maybeStartIncoming(e, p) {
   const dx = p.x - p.sx;
   const dy = p.y - p.sy;
   if (Math.hypot(dx, dy) < 10) return;
-  // On touch, sideways swipes scroll the strip; vertical drags pull the card out.
-  if (p.type !== 'mouse' && Math.abs(dx) > Math.abs(dy)) return;
+  // On touch, sideways swipes scroll a zone strip; vertical drags pull the card out.
+  // The solitaire hand doesn't scroll, so a drag in any direction picks the card up.
+  if (p.type !== 'mouse' && !p.dock && Math.abs(dx) > Math.abs(dy)) return;
   p.pendingIncoming = false;
   p.started = true;
   const iid = p.iid;
   const c = table.card(iid);
   if (!c) return;
+  if (p.dock) dockCards.querySelector(`[data-iid="${iid}"]`)?.classList.add('lifting');
   try { boardEl.setPointerCapture(e.pointerId); } catch {}
   const { W, H } = boardSize();
   const ghost = makeCardEl(iid);
@@ -646,6 +835,8 @@ function layoutGhost(iid) {
 function finishIncoming(g, cancelled, hot) {
   const ghost = ghosts.get(g.iid);
   const drop = () => { ghost?.remove(); ghosts.delete(g.iid); };
+  dockCards.querySelector(`[data-iid="${g.iid}"]`)?.classList.remove('lifting');
+  dockEl.classList.remove('hot');
   if (cancelled) { drop(); zoneView?.el.classList.remove('drag-out'); return; }
   closeZoneView();
   if (hot) {
@@ -832,7 +1023,9 @@ $('#btn-smaller').innerHTML = icon('minus');
 $('#btn-bigger').innerHTML = icon('plus');
 $('#btn-full').innerHTML = icon('full');
 $('#btn-settings').innerHTML = icon('settings');
+$('#btn-controls').innerHTML = icon('library');
 
+$('#btn-controls').addEventListener('click', toggleDrawer);
 $('#btn-untap').addEventListener('click', () => table.send({ type: 'untapAll' }));
 $('#btn-undo').addEventListener('click', () => table.send({ type: 'undo' }));
 const nudgeScale = (f) => {
@@ -857,31 +1050,95 @@ function toggleFullscreen() {
   }
 }
 
+/** Little picture of the felt showing where each zone sits. */
+function zoneDiagram(key) {
+  const L = ZONE_LAYOUTS[key];
+  const bars = [];
+  const put = (list, side) => list.forEach((z, i) => {
+    const style = side === 'top'
+      ? `left:${14 + i * 15}px;top:5px;width:13px;height:9px`
+      : `${side}:5px;top:${24 - (list.length * 11 - 2) / 2 + i * 11}px;width:10px;height:9px`;
+    bars.push(`<i style="${style};background:var(--z-${z})"></i>`);
+  });
+  if (L.pos === 'top') put(L.a, 'top');
+  put(L.pos === 'top' ? [] : L.a, 'left');
+  put(L.b, 'right');
+  return `<span class="zdiag" aria-hidden="true">${bars.join('')}</span>`;
+}
+
+function segHTML(id, value, options) {
+  return `<div class="seg" id="${id}">${options.map(([v, label]) =>
+    `<button data-v="${v}" class="${value === v ? 'on' : ''}" aria-pressed="${value === v}">${label}</button>`).join('')}</div>`;
+}
+
+function bindSeg(root, id, onPick) {
+  root.querySelectorAll(`#${id} button`).forEach((b) => b.addEventListener('click', () => {
+    root.querySelectorAll(`#${id} button`).forEach((x) => {
+      x.classList.toggle('on', x === b);
+      x.setAttribute('aria-pressed', x === b);
+    });
+    onPick(b.dataset.v);
+  }));
+}
+
 function openSettings() {
+  const legend = DROP_ZONES.map((z) => `<span><i style="background:var(--z-${z})"></i>${ZONE_NAMES[z]}</span>`).join('');
   const m = modal(`
     <div class="modal-head"><h3>Board settings</h3><button class="icon-btn" data-close>${icon('close')}</button></div>
     <div class="settings-list">
-      <div class="row"><span>Tap / untap a card with</span>
-        <div class="seg" id="tapmode">
-          <button data-v="double" class="${settings.tapMode === 'double' ? 'on' : ''}">Double tap</button>
-          <button data-v="single" class="${settings.tapMode === 'single' ? 'on' : ''}">Single tap</button>
+      <section class="set-group">
+        <div class="section-label">How you play</div>
+        ${segHTML('s-mode', settings.mode, [['phone', `${icon('hand')} Phone is my hand`], ['solo', `${icon('battlefield')} Solitaire on this tablet`]])}
+        <p class="hint" id="s-mode-hint"></p>
+      </section>
+
+      <section class="set-group">
+        <div class="section-label">Hand, Graveyard, Exile &amp; Command</div>
+        <div class="ztiles" id="s-zones">
+          ${Object.entries(ZONE_LAYOUTS).map(([k, L]) => `
+            <button class="ztile ${settings.zones === k ? 'on' : ''}" data-zones="${k}" aria-pressed="${settings.zones === k}">
+              ${zoneDiagram(k)}<span>${L.label}</span>
+            </button>`).join('')}
         </div>
-      </div>
-      <div class="row"><span>Room <b class="mono">${esc(room)}</b></span>
+        <div class="zlegend">${legend}</div>
+      </section>
+
+      <div class="row"><span>Tap / untap a card with</span>
+        ${segHTML('s-tap', settings.tapMode, [['double', 'Double tap'], ['single', 'Single tap']])}</div>
+      <div class="row"><span>Show what you're doing on your phone<br><small class="muted">"Searching the library…", "Scrying 2…"</small></span>
+        ${segHTML('s-activity', settings.showActivity ? 'on' : 'off', [['on', 'Show'], ['off', 'Hide']])}</div>
+      <div class="row phone-only"><span>Room <b class="mono">${esc(room)}</b></span>
         <button class="btn" id="s-hand">${icon('qr')} Connect your phone</button></div>
       <div class="row"><span>${esc(table.state?.deckName || 'No deck loaded')}</span>
-        <span style="display:flex;gap:8px;flex-wrap:wrap">
+        <span class="row-btns">
           <button class="btn" id="s-load">Load deck…</button>
           <button class="btn" id="s-new">New game</button>
         </span></div>
+      <div class="row end-row"><span><b>Finished playing?</b><br><small class="muted">Ends the game, deletes it from this tablet and removes it from your recent tables.</small></span>
+        <button class="btn danger" id="s-end">${icon('close')} End game</button></div>
       <p class="hint">Gestures: drag to move · pinch a card to resize it · pinch the felt to resize every card ·
       ${settings.tapMode === 'double' ? 'double-tap' : 'tap'} to tap/untap · long-press for counters, flip and moves ·
       tap Graveyard / Exile / Command to pull cards back out.</p>
-    </div>`, { className: 'compact' });
-  m.el.querySelectorAll('#tapmode button').forEach((b) => b.addEventListener('click', () => {
-    settings.tapMode = b.dataset.v;
+    </div>`, { className: 'settings' });
+
+  const modeHint = () => {
+    m.el.querySelector('#s-mode-hint').textContent = isSolo()
+      ? 'Your hand runs along the bottom of the table. The Hand & deck button opens draw, scry, search, tokens and more.'
+      : 'Your phone shows your hand and deck tools. Scan the QR code to connect it.';
+  };
+  modeHint();
+  bindSeg(m.el, 's-mode', (v) => { setMode(v); modeHint(); });
+  bindSeg(m.el, 's-tap', (v) => { settings.tapMode = v; saveSettings(); });
+  bindSeg(m.el, 's-activity', (v) => { settings.showActivity = v === 'on'; saveSettings(); renderActivity(); });
+  m.el.querySelectorAll('[data-zones]').forEach((b) => b.addEventListener('click', () => {
+    settings.zones = b.dataset.zones;
     saveSettings();
-    m.el.querySelectorAll('#tapmode button').forEach((x) => x.classList.toggle('on', x === b));
+    buildZones();
+    layoutDock();
+    m.el.querySelectorAll('[data-zones]').forEach((x) => {
+      x.classList.toggle('on', x === b);
+      x.setAttribute('aria-pressed', x === b);
+    });
   }));
   m.el.querySelector('#s-hand').addEventListener('click', () => { m.close(); showJoinDialog(room, 'hand', 'Connect your phone'); });
   m.el.querySelector('#s-load').addEventListener('click', () => { m.close(); openDeckLoader(loadDeck); });
@@ -891,6 +1148,20 @@ function openSettings() {
       table.send({ type: 'newGame' });
     }
   });
+  m.el.querySelector('#s-end').addEventListener('click', async () => {
+    m.close();
+    const ok = await confirmDialog('End this game?',
+      'The game is deleted from this tablet and removed from your recent tables. A linked phone is disconnected. This can\'t be undone.',
+      'End game', 'Keep playing');
+    if (ok) endGame();
+  });
+}
+
+async function endGame() {
+  closeDrawer(true);
+  document.body.classList.add('ending');
+  await table.endGame();
+  location.replace('./'); // replaces this page in the browser history too
 }
 
 document.addEventListener('keydown', (e) => {
@@ -899,7 +1170,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'u') table.send({ type: 'untapAll' });
   else if (e.key === '+' || e.key === '=') nudgeScale(1.12);
   else if (e.key === '-') nudgeScale(1 / 1.12);
-  else if (e.key === 'Escape') { closeZoneView(); closeMenu(); }
+  else if (e.key === 'Escape') { closeZoneView(); closeMenu(); closeDrawer(); }
 });
 
 // iOS: stop page zoom / rubber-banding outside scrollable panels.
@@ -916,7 +1187,18 @@ async function keepAwake() {
 document.addEventListener('pointerdown', keepAwake, { once: true });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
-window.addEventListener('resize', () => scheduleLayout('*'));
+// The phone's private map of the table needs this board's shape.
+const shareView = () => {
+  const { W, H } = boardSize();
+  if (W && H) table.setView({ aspect: +(W / H).toFixed(3) });
+};
+
+window.addEventListener('resize', () => {
+  scheduleLayout('*');
+  layoutDock();
+  clearTimeout(shareView.t);
+  shareView.t = setTimeout(shareView, 300);
+});
 
 /* ------------------------------------------------------------------ */
 /* Wire up                                                             */
@@ -926,5 +1208,8 @@ buildZones();
 table.on('state', render);
 table.on('presence', renderPresence);
 table.on('connection', renderPresence);
+table.on('activity', renderActivity);
 table.on('error', (msg) => toast(msg, 'error'));
 table.on('event', (ev) => { if (ev.type === 'reveal') showReveal(ev.sids, ev.sids.length > 1 ? 'Revealed' : 'Revealed card'); });
+applyMode();
+shareView();
